@@ -41,16 +41,17 @@ class ofxScreenSetup{
 
 public:
 
+	// WINDOWED uses native window decorations. All modes use GLFW windowed mode.
 	enum ScreenMode{
 		FULL_ALL_MONITORS = 0,
 		FULL_ONE_MONITOR,
 		BORDERLESS_ONE_MONITOR_W,
 		BORDERLESS_ONE_MONITOR_H,
-		BORDERLESS_ONE_MONITOR_HALF_H,
+		BORDERLESS_ONE_MONITOR_HALF_H, // Centered at half the height of the primary monitor.
 		BORDERLESS_ALL_MONITORS_FIT_TO_W,
-		BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT,
-		BORDERLESS_NATIVE_SIZE,
-		WINDOWED,
+		BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT, // Full desktop width within the monitors' shared vertical range.
+		BORDERLESS_NATIVE_SIZE, // Configured base size at the primary monitor's origin.
+		WINDOWED, // Decorated window at the configured base size and saved position.
 		MONITOR_2,
 		MONITOR_3,
 		MONITOR_4,
@@ -67,7 +68,7 @@ public:
 		ofxScreenSetup * who;
 	};
 
-	//this only applies to windows, glwf doesnt quite get the window size right
+	// Optional Win32 offsets for manually positioned borderless windows.
 	struct WindowEdgePaddingConfig {
 		int xPadding;
 		int yOffset;
@@ -81,19 +82,13 @@ public:
 		}
 	};
 
-	ofxScreenSetup();
+	ofxScreenSetup() = default;
 
-	//padding only applies to Windows; GLWF fullscreen somehow gets confused about the Win32 windows edges
-	//so we need to compensate with some offsets. Your "Windows theme" also seems to affect this;
-	//try passing windows7Pad or windows10Pad
+	// Base dimensions are in framebuffer pixels. Pass a padding preset explicitly for legacy Win32 offsets.
 	void setup(	float baseWidth, 
 				float baseHeight, 
 				ScreenMode mode,
-				#ifdef TARGET_WIN32
-				WindowEdgePaddingConfig padding = windows10Pad,
-				#else
-				WindowEdgePaddingConfig padding = WindowEdgePaddingConfig(), //osx && linux get no padding offsets
-				#endif
+				WindowEdgePaddingConfig padding = WindowEdgePaddingConfig(),
 				#ifdef _DEBUG
 				bool allowFullscreenDebug = true //if true, you can still atl+tab to VS on windows when a breakpoints hits
 				#else							 //but the windows menubar is sometimes on top of the window (so true is only good for debug)														
@@ -103,8 +98,8 @@ public:
 
 	void setScreenMode(ScreenMode m);
 
-	std::vector<std::string> getModeNames();
-	std::string stringForMode(ScreenMode);
+	std::vector<std::string> static getModeNames();
+	static std::string stringForMode(const ScreenMode &);
 
 	void cycleToNextScreenMode();
 	void drawDebug(); //draws a clear pattern showing all the screen pixels
@@ -113,12 +108,11 @@ public:
 
 	ofEvent<ScreenSetupArg>	setupChanged;
 
-	//gets you all the monitor rects in window space, assuming one large windows that spans across
-	//all your monitors (using OF's multiScreenFullscreen)
+	// Monitor rectangles in GLFW screen coordinates, relative to the desktop bounds by default.
 	static std::vector<ofRectangle> getAllMonitors(bool fixOrigin = true);
 
 
-	ScreenMode currentMode;
+	ScreenMode currentMode = WINDOWED;
 
 	static WindowEdgePaddingConfig windows7ClassicThemePad;
 	static WindowEdgePaddingConfig windows7NormalThemePad;
@@ -126,22 +120,25 @@ public:
 
 private:
 
-	ofVec2f getMainScreenOrigin(); //only in GLFWwindow
-	ofVec2f getLeftmostMonitorCoord(); //only in GLFWwindow
-	ofVec2f getVirtualTopLeftMonitorCoord();
-	ofRectangle getAllMonitorSpace(); //only in GLFWwindow
-	ofRectangle getAllMonitorCommonHeightSpace(); //only in GLFWwindow
-	int getNumMonitors();
-	ofRectangle getRectForMonitor(int monitorID); //only in GLFWwindow
+	bool applyScreenMode(ScreenMode mode);
+#ifdef TARGET_OSX
+	void setMacPresentationMode(bool hideMenuBar);
+	unsigned long previousMacPresentationOptions = 0;
+#endif
 
-	bool inited;
-	int baseW, baseH;
-	int currentW, currentH;
-
-	void setFullscreenWindowStyle();
+	ScreenMode appliedMode = WINDOWED;
+	bool inited = false;
+	bool applyingMode = false;
+	bool windowedStateSaved = false;
+	int windowedX = 0, windowedY = 0;
+#ifdef TARGET_WIN32
+	int previousWindowFloating = 0;
+#endif
+	float baseW = 0, baseH = 0;
+	int currentW = 0, currentH = 0;
 
 	WindowEdgePaddingConfig paddingConfig;
-	bool fullscreenDebugMode; //dictates if borderless fs windows are on top of everything or not
+	bool fullscreenDebugMode = false; // Whether Win32 borderless windows allow other apps above them.
 
 };
 

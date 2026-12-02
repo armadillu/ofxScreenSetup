@@ -26,6 +26,7 @@ void ofApp::setupChanged(ofxScreenSetup::ScreenSetupArg &arg){
 void ofApp::draw(){
 
 	ofDrawBitmapString("Press 'w' to cycle through window modes", 20, 20);
+	ofDrawBitmapString("Current mode: " + ofxScreenSetup::stringForMode(ss.getCurrentScreenMode()), 20, 40);
 }
 
 

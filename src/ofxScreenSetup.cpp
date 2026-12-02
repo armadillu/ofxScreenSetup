@@ -15,13 +15,18 @@
 #include "GLFW/glfw3.h"
 #include "ofAppGLFWWindow.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#ifdef TARGET_OSX
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
+
 ofxScreenSetup::WindowEdgePaddingConfig ofxScreenSetup::windows7ClassicThemePad = WindowEdgePaddingConfig(4, 23);
 ofxScreenSetup::WindowEdgePaddingConfig ofxScreenSetup::windows7NormalThemePad = WindowEdgePaddingConfig(8, 30);
 ofxScreenSetup::WindowEdgePaddingConfig ofxScreenSetup::windows10Pad = WindowEdgePaddingConfig(8, 31);
-
-ofxScreenSetup::ofxScreenSetup(){
-	inited = false;
-}
 
 void ofxScreenSetup::setup(float baseWidth, float baseHeight, ScreenMode mode, WindowEdgePaddingConfig padding, bool allowFullscreenDebug){
 	baseW = baseWidth;
@@ -32,31 +37,30 @@ void ofxScreenSetup::setup(float baseWidth, float baseHeight, ScreenMode mode, W
 }
 
 std::vector<std::string> ofxScreenSetup::getModeNames(){
-	std::vector<std::string> screenModeNames;
-	screenModeNames.push_back(stringForMode(FULL_ALL_MONITORS));
-	screenModeNames.push_back(stringForMode(FULL_ONE_MONITOR));
-	screenModeNames.push_back(stringForMode(BORDERLESS_ONE_MONITOR_W));
-	screenModeNames.push_back(stringForMode(BORDERLESS_ONE_MONITOR_H));
-	screenModeNames.push_back(stringForMode(BORDERLESS_ONE_MONITOR_HALF_H));
-	screenModeNames.push_back(stringForMode(BORDERLESS_ALL_MONITORS_FIT_TO_W));
-	screenModeNames.push_back(stringForMode(BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT));
-	screenModeNames.push_back(stringForMode(BORDERLESS_NATIVE_SIZE));
-	screenModeNames.push_back(stringForMode(WINDOWED));
-	screenModeNames.push_back(stringForMode(MONITOR_2));
-	screenModeNames.push_back(stringForMode(MONITOR_3));
-	screenModeNames.push_back(stringForMode(MONITOR_4));
+	static std::vector<std::string> screenModeNames;
+	if(screenModeNames.size() == 0){
+		for(unsigned int i = 0; i < NUM_SCREEN_MODES; i++){
+			screenModeNames.push_back(stringForMode(static_cast<ofxScreenSetup::ScreenMode>(i)));
+		}
+	}
 	return screenModeNames;
 }
 
 
 void ofxScreenSetup::cycleToNextScreenMode(){
-	ScreenMode tmp = currentMode;
-	tmp = ScreenMode( (tmp + 1)%NUM_SCREEN_MODES );
-	setScreenMode(tmp);
+	if(applyingMode){
+		return;
+	}
+	for(int step = 1; step <= NUM_SCREEN_MODES; ++step){
+		const auto candidate = ScreenMode((appliedMode + step) % NUM_SCREEN_MODES);
+		if(applyScreenMode(candidate)){
+			return;
+		}
+	}
 }
 
 
-std::string ofxScreenSetup::stringForMode(ScreenMode m){
+std::string ofxScreenSetup::stringForMode(const ScreenMode & m){
 
 	switch (m) {
 		AUTO_CASE_CREATE(FULL_ALL_MONITORS);
@@ -120,430 +124,323 @@ void ofxScreenSetup::drawDebug() {
 }
 
 
-ofVec2f ofxScreenSetup::getMainScreenOrigin(){
+namespace {
 
-	ofAppBaseWindow * win = ofGetWindowPtr();
-
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		ofAppGLFWWindow *windowP = (ofAppGLFWWindow *)ofGetWindowPtr();
-		GLFWwindow * windowPtr = windowP->getGLFWWindow();
-		int numberOfMonitors;
-		GLFWmonitor** monitors = glfwGetMonitors(&numberOfMonitors);
-
-		int xW;	int yW;
-		glfwGetWindowPos(windowPtr, &xW, &yW);
-
-		for (int iC = 0; iC < numberOfMonitors; iC++){
-			int xM; int yM;
-			glfwGetMonitorPos(monitors[iC], &xM, &yM);
-			const GLFWvidmode * desktopMode = glfwGetVideoMode(monitors[iC]);
-			ofRectangle monitorRect(xM, yM, desktopMode->width, desktopMode->height);
-			if (monitorRect.inside(xW, yW)){
-				return ofVec2f(xM, yM);
-				break;
-			}
+std::vector<ofRectangle> getMonitorBounds(GLFWmonitor ** monitors, int count){
+	std::vector<ofRectangle> bounds;
+	bounds.reserve(count);
+	for(int i = 0; i < count; ++i){
+		const auto * mode = glfwGetVideoMode(monitors[i]);
+		if(!mode){
+			return {};
 		}
-	}
-	return ofVec2f();
-}
-
-vector<ofRectangle> ofxScreenSetup::getAllMonitors(bool fixOrigin){
-
-	vector<ofRectangle> retMonitors;
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	ofRectangle totalRect;
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		int count;
-		GLFWmonitor** monitors = glfwGetMonitors(&count);
-		for(int i = 0; i< count; i++){
-			const GLFWvidmode * desktopMode = glfwGetVideoMode(monitors[i]);
-			int x, y;
-			glfwGetMonitorPos(monitors[i], &x, &y);
-			ofRectangle monitorRect = ofRectangle( x, y, desktopMode->width, desktopMode->height );
-			retMonitors.push_back(monitorRect);
-			totalRect = totalRect.getUnion(monitorRect);
-		}
-	}
-
-	if(fixOrigin){
-		for(int i = 0; i < retMonitors.size(); i++){
-			retMonitors[i].x -= totalRect.x;
-			retMonitors[i].y -= totalRect.y;
-		}
-	}
-	return retMonitors;
-}
-
-
-ofVec2f ofxScreenSetup::getVirtualTopLeftMonitorCoord(){
-
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		ofAppGLFWWindow *windowP = (ofAppGLFWWindow *)ofGetWindowPtr();
-		GLFWwindow * windowPtr = windowP->getGLFWWindow();
-		int numberOfMonitors;
-		GLFWmonitor** monitors = glfwGetMonitors(&numberOfMonitors);
-
-		float xMin = FLT_MAX;
-		float yMin = FLT_MAX;
-		int xW;	int yW;
-		glfwGetWindowPos(windowPtr, &xW, &yW);
-
-		for (int iC = 0; iC < numberOfMonitors; iC++){
-			int xM; int yM;
-			glfwGetMonitorPos(monitors[iC], &xM, &yM);
-			if (xMin > xM) xMin = xM;
-			if (yMin > yM) yMin = yM;
-		}
-		return ofVec2f(xMin, yMin);
-	}
-	return ofVec2f();
-}
-
-
-ofVec2f ofxScreenSetup::getLeftmostMonitorCoord(){
-
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		ofAppGLFWWindow *windowP = (ofAppGLFWWindow *)ofGetWindowPtr();
-		GLFWwindow * windowPtr = windowP->getGLFWWindow();
-		int numberOfMonitors;
-		GLFWmonitor** monitors = glfwGetMonitors(&numberOfMonitors);
-
-		float xMin = FLT_MAX;
-		float yMin = FLT_MAX;
-		int xW;	int yW;
-		glfwGetWindowPos(windowPtr, &xW, &yW);
-
-		for (int iC = 0; iC < numberOfMonitors; iC++){
-			int xM; int yM;
-			glfwGetMonitorPos(monitors[iC], &xM, &yM);
-			if (xMin > xM){
-				xMin = xM; yMin = yM;
-			}
-		}
-		return ofVec2f(xMin, yMin);
-	}
-	return ofVec2f();
-}
-
-ofRectangle ofxScreenSetup::getAllMonitorSpace(){
-
-	ofRectangle allScreensSpace;
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		int count;
-		GLFWmonitor** monitors = glfwGetMonitors(&count);
-		for(int i = 0; i< count; i++){
-			const GLFWvidmode * desktopMode = glfwGetVideoMode(monitors[i]);
-			int x, y;
-			glfwGetMonitorPos(monitors[i], &x, &y);
-			ofRectangle screen = ofRectangle( x, y, desktopMode->width, desktopMode->height );
-			allScreensSpace = allScreensSpace.getUnion(screen);
-		}
-	}
-	return allScreensSpace;
-}
-
-
-int ofxScreenSetup::getNumMonitors(){
-	int count;
-	GLFWmonitor** monitors = glfwGetMonitors(&count);
-	return count;
-}
-
-
-ofRectangle ofxScreenSetup::getRectForMonitor(int monitorID){
-	ofRectangle screen;
-	int count;
-	GLFWmonitor** monitors = glfwGetMonitors(&count);
-	if(monitorID >= 0 && monitorID < count){
-		const GLFWvidmode * desktopMode = glfwGetVideoMode(monitors[monitorID]);
 		int x, y;
-		glfwGetMonitorPos(monitors[monitorID], &x, &y);
-		screen = ofRectangle(x, y, desktopMode->width, desktopMode->height);
+		glfwGetMonitorPos(monitors[i], &x, &y);
+		bounds.emplace_back(x, y, mode->width, mode->height);
 	}
-	return screen;
+	return bounds;
 }
 
+ofRectangle getDesktopBounds(const std::vector<ofRectangle> & monitors){
+	if(monitors.empty()){
+		return {};
+	}
+	auto desktop = monitors.front();
+	for(const auto & monitor : monitors){
+		desktop = desktop.getUnion(monitor);
+	}
+	return desktop;
+}
 
-ofRectangle ofxScreenSetup::getAllMonitorCommonHeightSpace(){
+int getWindowMonitorIndex(GLFWwindow * window, GLFWmonitor ** monitors,
+                          const std::vector<ofRectangle> & bounds, bool canPosition){
+	if(auto * monitor = glfwGetWindowMonitor(window)){
+		const auto end = monitors + bounds.size();
+		const auto found = std::find(monitors, end, monitor);
+		return found == end ? 0 : int(found - monitors);
+	}
+	if(!canPosition){
+		return 0;
+	}
 
-	ofRectangle allScreensSpace;
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-
-		ofRectangle commonH;
-		int count;
-		GLFWmonitor** monitors = glfwGetMonitors(&count);
-		for(int i = 0; i< count; i++){
-			const GLFWvidmode * desktopMode = glfwGetVideoMode(monitors[i]);
-			int x, y;
-			glfwGetMonitorPos(monitors[i], &x, &y);
-			ofRectangle screen = ofRectangle( x, y, desktopMode->width, desktopMode->height );
-			ofRectangle temp = ofRectangle(0,screen.y, 100, screen.height);
-			if (i == 0) {
-				commonH = temp;
-			}else {
-				commonH = commonH.getIntersection(temp);
-			}
-			allScreensSpace = allScreensSpace.getUnion(screen);
+	int x, y, width, height;
+	glfwGetWindowPos(window, &x, &y);
+	glfwGetWindowSize(window, &width, &height);
+	const ofRectangle windowBounds(x, y, width, height);
+	float largestArea = 0;
+	int selected = 0;
+	for(int i = 0; i < int(bounds.size()); ++i){
+		const auto overlap = bounds[i].getIntersection(windowBounds);
+		const float area = overlap.width * overlap.height;
+		if(area > largestArea){
+			largestArea = area;
+			selected = i;
 		}
-		allScreensSpace.y = commonH.y;
-		allScreensSpace.height = commonH.height;
 	}
-	return allScreensSpace;
+	return selected;
+}
+
+bool validSize(double width, double height){
+	constexpr int maxSize = std::numeric_limits<int>::max();
+	return width >= 1 && height >= 1 && width <= maxSize && height <= maxSize;
+}
+
+} // namespace
+
+
+std::vector<ofRectangle> ofxScreenSetup::getAllMonitors(bool fixOrigin){
+	const auto * window = dynamic_cast<ofAppGLFWWindow *>(ofGetWindowPtr());
+	if(!window){
+		return {};
+	}
+
+	int count = 0;
+	auto ** monitors = glfwGetMonitors(&count);
+	auto bounds = getMonitorBounds(monitors, count);
+	if(fixOrigin){
+		const auto desktop = getDesktopBounds(bounds);
+		for(auto & monitor : bounds){
+			monitor.x -= desktop.x;
+			monitor.y -= desktop.y;
+		}
+	}
+	return bounds;
 }
 
 
-void ofxScreenSetup::setScreenMode(ScreenMode m){
+void ofxScreenSetup::setScreenMode(ScreenMode mode){
+	if(!applyingMode && !applyScreenMode(mode)){
+		currentMode = appliedMode;
+	}
+}
 
-	ofRectangle monitorOnly;
+
+#ifdef TARGET_OSX
+void ofxScreenSetup::setMacPresentationMode(bool hideMenuBar){
+	if(hideMenuBar == (appliedMode == FULL_ALL_MONITORS)){
+		return;
+	}
+
+	// This file is compiled as C++. Use the Objective-C runtime to call NSApplication.
+	const auto sharedApplication = reinterpret_cast<id (*)(Class, SEL)>(objc_msgSend);
+	const auto getOptions = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend);
+	const auto setOptions = reinterpret_cast<void (*)(id, SEL, unsigned long)>(objc_msgSend);
+	const auto app = sharedApplication(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+	const auto setPresentationOptions = sel_registerName("setPresentationOptions:");
+	if(hideMenuBar){
+		// NSApplicationPresentationOptions in AppKit. Hiding the menu bar requires hiding the Dock.
+		constexpr unsigned long hideDockAndMenuBar = (1UL << 1) | (1UL << 3);
+		constexpr unsigned long autoHideOptions = (1UL << 0) | (1UL << 2) | (1UL << 11);
+		previousMacPresentationOptions = getOptions(app, sel_registerName("presentationOptions"));
+		setOptions(app, setPresentationOptions, (previousMacPresentationOptions & ~autoHideOptions) | hideDockAndMenuBar);
+	}else{
+		setOptions(app, setPresentationOptions, previousMacPresentationOptions);
+	}
+}
+#endif
+
+
+bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
+	auto * window = dynamic_cast<ofAppGLFWWindow *>(ofGetWindowPtr());
+	if(!window || !window->getGLFWWindow()){
+		ofLogError("ofxScreenSetup") << "Screen modes require a GLFW window";
+		return false;
+	}
+	auto * glfwWindow = window->getGLFWWindow();
+
+	int count = 0;
+	auto ** monitors = glfwGetMonitors(&count);
+	const auto bounds = getMonitorBounds(monitors, count);
+	if(mode != WINDOWED && bounds.empty()){
+		ofLogError("ofxScreenSetup") << "No monitor bounds available for " << stringForMode(mode);
+		return false;
+	}
+
+	bool canPosition = true;
+#if GLFW_VERSION_MAJOR > 3 || (GLFW_VERSION_MAJOR == 3 && GLFW_VERSION_MINOR >= 4)
+	canPosition = glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+#endif
+	const bool usesDesktopBounds = mode == FULL_ALL_MONITORS
+		|| mode == BORDERLESS_ALL_MONITORS_FIT_TO_W
+		|| mode == BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT;
+	const bool usesNumberedMonitor = mode >= MONITOR_2 && mode <= MONITOR_4;
+	if(!canPosition && (usesDesktopBounds || mode == FULL_ONE_MONITOR || usesNumberedMonitor)){
+		ofLogError("ofxScreenSetup") << stringForMode(mode) << " requires window positioning, which Wayland does not support";
+		return false;
+	}
+
+	const bool windowed = mode == WINDOWED;
+	const bool usesBaseSize = windowed || mode == BORDERLESS_NATIVE_SIZE;
+	const bool usesAspectRatio = mode >= BORDERLESS_ONE_MONITOR_W
+		&& mode <= BORDERLESS_ALL_MONITORS_FIT_TO_W;
+	if((usesBaseSize || usesAspectRatio) && !validSize(baseW, baseH)){
+		ofLogError("ofxScreenSetup") << "Invalid configured window size for " << stringForMode(mode);
+		return false;
+	}
+
+	const int monitorIndex = bounds.empty() ? 0 : getWindowMonitorIndex(glfwWindow, monitors, bounds, canPosition);
+	const auto activeMonitor = bounds.empty() ? ofRectangle() : bounds[monitorIndex];
+	const auto target = usesDesktopBounds ? getDesktopBounds(bounds) : activeMonitor;
+	const double aspectRatio = usesAspectRatio ? double(baseW) / baseH : 1.0;
+	int x = target.x;
+	int y = target.y;
+	double width = target.width;
+	double height = target.height;
+	switch(mode){
+		case FULL_ALL_MONITORS:
+		case FULL_ONE_MONITOR:
+			break;
+		case BORDERLESS_ONE_MONITOR_W:
+			height = width / aspectRatio;
+			break;
+		case BORDERLESS_ONE_MONITOR_H:
+			width = height * aspectRatio;
+			break;
+		case BORDERLESS_ONE_MONITOR_HALF_H:
+			height = bounds.front().height * 0.5;
+			width = height * aspectRatio;
+			break;
+		case BORDERLESS_ALL_MONITORS_FIT_TO_W:
+			height = width / aspectRatio;
+			break;
+		case BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT:{
+			float bottom = bounds.front().getMaxY();
+			for(const auto & monitor : bounds){
+				y = std::max(y, int(monitor.getMinY()));
+				bottom = std::min(bottom, monitor.getMaxY());
+			}
+			height = bottom - y;
+			break;
+		}
+		case BORDERLESS_NATIVE_SIZE:
+			x = bounds.front().x;
+			y = bounds.front().y;
+			width = baseW;
+			height = baseH;
+			break;
+		case WINDOWED:
+			width = baseW;
+			height = baseH;
+			break;
+		case MONITOR_2:
+		case MONITOR_3:
+		case MONITOR_4:{
+			const int index = 1 + mode - MONITOR_2;
+			if(index >= count){
+				ofLogWarning("ofxScreenSetup") << stringForMode(mode) << " is unavailable";
+				return false;
+			}
+			const auto & monitor = bounds[index];
+			x = monitor.x;
+			y = monitor.y;
+			width = monitor.width;
+			height = monitor.height;
+			break;
+		}
+		default:
+			ofLogError("ofxScreenSetup") << "Invalid screen mode " << int(mode);
+			return false;
+	}
+
+	// Explicit Windows offsets are for the manually positioned borderless modes.
+#ifdef TARGET_WIN32
+	const bool usesLegacyPadding = usesAspectRatio || mode == BORDERLESS_NATIVE_SIZE
+		|| (mode == FULL_ALL_MONITORS && count > 1);
+	if(usesLegacyPadding){
+		x += paddingConfig.xPadding;
+		y += paddingConfig.yOffset;
+		width -= double(paddingConfig.xPadding) * 2;
+		height -= double(paddingConfig.xPadding) + paddingConfig.yOffset;
+	}
+#endif
+	if(!validSize(width, height)){
+		ofLogWarning("ofxScreenSetup") << "No valid window bounds for " << stringForMode(mode);
+		return false;
+	}
+
 	ScreenSetupArg arg;
-	arg.oldMode = currentMode;
-	arg.newMode = m;
+	arg.oldMode = appliedMode;
+	arg.newMode = mode;
 	arg.oldHeight = ofGetHeight();
 	arg.oldWidth = ofGetWidth();
 	arg.who = this;
 
-	currentMode = m;
-
-	bool cancel = false;
-	bool isGLUT = true;
-	ofAppBaseWindow * win = ofGetWindowPtr();
-	GLFWwindow* glfww = NULL;
-	if(dynamic_cast<ofAppGLFWWindow*>(win) != NULL){
-		isGLUT = false;
+	// GLFW can synchronously trigger windowResized while applying the mode.
+	applyingMode = true;
+	ofSetFullscreen(false);
+	int currentX = 0, currentY = 0;
+	if(canPosition){
+		glfwGetWindowPos(glfwWindow, &currentX, &currentY);
 	}
-
-	ofAppGLFWWindow *window = (ofAppGLFWWindow *)ofGetWindowPtr();
-	if (!isGLUT) {
-		glfww = window->getGLFWWindow();
-	}
-	float ar = baseW / (float)baseH;
-	float w, h;
-
-	switch (m) {
-		case FULL_ALL_MONITORS:
-			ofSetFullscreen(false);
-			if(!isGLUT) window->setMultiDisplayFullscreen(true);
-			ofSetFullscreen(true);
-			arg.newWidth = ofGetWidth();
-			arg.newHeight = ofGetHeight();
-			break;
-
-		case FULL_ONE_MONITOR:
-			ofSetFullscreen(false);
-			if(!isGLUT) window->setMultiDisplayFullscreen(false);
-			ofSetFullscreen(true);
-			arg.newWidth = ofGetWidth();
-			arg.newHeight = ofGetHeight();
-			break;
-
-		case BORDERLESS_ONE_MONITOR_W:
-			if(!isGLUT) window->setMultiDisplayFullscreen(false);
-			w = ofGetScreenWidth();
-			arg.newWidth = w;
-			arg.newHeight = w / ar;
-			ofSetFullscreen(true);
-			break;
-
-		case BORDERLESS_ONE_MONITOR_H:
-			if(!isGLUT) window->setMultiDisplayFullscreen(false);
-			ofSetFullscreen(true);
-			h = ofGetScreenHeight();
-			arg.newWidth = (h * ar);
-			arg.newHeight = h;
-			break;
-
-		case BORDERLESS_ONE_MONITOR_HALF_H:
-			if(!isGLUT) window->setMultiDisplayFullscreen(false);
-			ofSetFullscreen(true);
-			h = ofGetScreenHeight() * 0.5;
-			arg.newWidth = (h * ar);
-			arg.newHeight = h;
-			break;
-
-		case BORDERLESS_ALL_MONITORS_FIT_TO_W:{
-			if(!isGLUT){ //this mode does nothing in GLUT windows
-				window->setMultiDisplayFullscreen(false);
-				ofRectangle allScreensSpace = getAllMonitorSpace();
-				ofSetFullscreen(true);
-				w = allScreensSpace.width;
-				arg.newWidth = w;
-				arg.newHeight = w / ar;
-			}
-			}break;
-
-		case BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT:{
-			if(!isGLUT){ //this mode does nothing in GLUT windows
-				window->setMultiDisplayFullscreen(false);
-				ofRectangle allScreensSpace = getAllMonitorCommonHeightSpace();
-				ofSetFullscreen(true);
-				arg.newWidth = allScreensSpace.width;
-				arg.newHeight = allScreensSpace.height;
-			}
-		}break;
-			
-		case BORDERLESS_NATIVE_SIZE:
-			if(!isGLUT) window->setMultiDisplayFullscreen(true);
-			ofSetFullscreen(true);
-			arg.newWidth = baseW;
-			arg.newHeight = baseH;
-			break;
-
-		case WINDOWED:{
-			ofSetFullscreen(false);
-			arg.newWidth = baseW ;
-			arg.newHeight = baseH;
-			ofSetWindowShape(baseW, baseH);
-			}break;
-
-		case MONITOR_2:
-		case MONITOR_3:
-		case MONITOR_4:{
-			monitorOnly = getRectForMonitor(1 + m - MONITOR_2);
-			if(monitorOnly.width > 0.0f && monitorOnly.height > 0.0f){
-				ofSetFullscreen(false);
-				if(!isGLUT) window->setMultiDisplayFullscreen(false);
-				ofSetFullscreen(true);
-				arg.newWidth = monitorOnly.width;
-				arg.newHeight = monitorOnly.height;
-			}else{
-				ofLogError("ofxScreenSetup") << "Cant set this mode, no monitor found!";
-				return;
-			}
-		}break;
-
-		default:
-			break;
-	}
-
+	if(!windowed && !windowedStateSaved){
 #ifdef TARGET_WIN32
-	ofVec2f mainScreenOffset = getMainScreenOrigin();
-	//those are magic numbers that I empirically figured out on windows 7 classic theme
-	//in windoes 7 basic theme numbers are off!
-
-	int xpad = paddingConfig.xPadding;
-	int yoff = paddingConfig.yOffset;
-	int bottomYoff = xpad + yoff;
-
-	if (!isGLUT) {
-		switch (m) {
-			case FULL_ALL_MONITORS: {
-				if (!isGLUT) setFullscreenWindowStyle();
-				ofVec2f topLeftSpaceCoord = getVirtualTopLeftMonitorCoord();
-				glfwSetWindowPos(glfww, topLeftSpaceCoord.x + xpad, topLeftSpaceCoord.y + yoff);
-				}break;
-
-			case BORDERLESS_NATIVE_SIZE: 
-			case BORDERLESS_ONE_MONITOR_H:
-			case BORDERLESS_ONE_MONITOR_W:
-			case BORDERLESS_ONE_MONITOR_HALF_H:
-				if (!isGLUT) setFullscreenWindowStyle();
-				glfwSetWindowPos(glfww, 0 + xpad, 0 + yoff);
-				glfwSetWindowSize(glfww, arg.newWidth - 2 * xpad, arg.newHeight - bottomYoff);
-				break;
-
-			case BORDERLESS_ALL_MONITORS_FIT_TO_W: {
-				if (!isGLUT) setFullscreenWindowStyle();
-				ofRectangle allScreensSpace = getAllMonitorSpace();
-				glfwSetWindowPos(glfww, allScreensSpace.x + xpad, allScreensSpace.y + yoff);
-				glfwSetWindowSize(glfww, arg.newWidth - 2 * xpad, arg.newHeight - bottomYoff);
-				}break;
-
-			case BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT: {
-				if (!isGLUT) setFullscreenWindowStyle();
-				ofRectangle commonHspace = getAllMonitorCommonHeightSpace();
-				glfwSetWindowPos(glfww, commonHspace.x + xpad, commonHspace.y + yoff);
-				glfwSetWindowSize(glfww, arg.newWidth - 2 * xpad, arg.newHeight - bottomYoff);
-				
-				}break;
-
-			case WINDOWED: {
-				ofSetWindowPosition(mainScreenOffset.x + 40, mainScreenOffset.y + 40);
-				}break;
-
-			case MONITOR_2:
-			case MONITOR_3:
-			case MONITOR_4: {
-				if (!isGLUT) setFullscreenWindowStyle();
-				glfwSetWindowPos(glfww, monitorOnly.x + xpad, monitorOnly.y + yoff);
-				glfwSetWindowSize(glfww, arg.newWidth - 2 * xpad, arg.newHeight - bottomYoff);
-				}break;
+		previousWindowFloating = glfwGetWindowAttrib(glfwWindow, GLFW_FLOATING);
+#endif
+		windowedX = currentX;
+		windowedY = currentY;
+		windowedStateSaved = true;
+	}
+	if(!glfwGetWindowMonitor(glfwWindow) && glfwGetWindowAttrib(glfwWindow, GLFW_MAXIMIZED)){
+		glfwRestoreWindow(glfwWindow);
+	}
+	glfwSetWindowAttrib(glfwWindow, GLFW_DECORATED, windowed ? GLFW_TRUE : GLFW_FALSE);
+#ifdef TARGET_WIN32
+	if(!windowed || windowedStateSaved){
+		glfwSetWindowAttrib(glfwWindow, GLFW_FLOATING, windowed ? previousWindowFloating : !fullscreenDebugMode);
+	}
+#endif
+	if(windowed){
+		x = windowedStateSaved ? windowedX : currentX;
+		y = windowedStateSaved ? windowedY : currentY;
+		if(!bounds.empty() && std::none_of(bounds.begin(), bounds.end(), [x, y](const ofRectangle & monitor){
+			return x >= monitor.getMinX() && x < monitor.getMaxX()
+				&& y >= monitor.getMinY() && y < monitor.getMaxY();
+		})){
+			x = activeMonitor.x + 40;
+			y = activeMonitor.y + 40;
 		}
 	}
 
-#endif // TARGET_WIN32
-
-#ifdef defined TARGET_OSX || defined TARGET_LINUX
-
-	ofSetWindowShape(arg.newWidth, arg.newHeight);
-
-	switch(m){
-
-		case FULL_ALL_MONITORS:{
-			ofVec2f topLeftSpaceCoord = getVirtualTopLeftMonitorCoord();
-			ofSetWindowPosition(topLeftSpaceCoord.x,topLeftSpaceCoord.y);
-			}break;
-
-		case BORDERLESS_NATIVE_SIZE:{
-			ofSetWindowPosition(0,0);
-			}break;
-
-		case BORDERLESS_ONE_MONITOR_H:
-		case BORDERLESS_ALL_MONITORS_FIT_TO_W:{
-		case BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT:
-			ofVec2f leftmostCoord = getLeftmostMonitorCoord();
-			ofSetWindowPosition(leftmostCoord.x,leftmostCoord.y);
-			}break;
-
-		case WINDOWED:{
-			ofVec2f mainScreenOffset = getMainScreenOrigin();
-			ofSetWindowPosition(mainScreenOffset.x + 40, mainScreenOffset.y + 40);
-		}break;
-
-		case MONITOR_2:
-		case MONITOR_3:
-		case MONITOR_4:{
-			ofSetWindowPosition(monitorOnly.x, monitorOnly.y);
-		}break;
-
-		case BORDERLESS_ONE_MONITOR_W:
-		case FULL_ONE_MONITOR:
-		case BORDERLESS_ONE_MONITOR_HALF_H:
-		default: {
-			ofVec2f mainScreenOffset = getMainScreenOrigin();
-			ofSetWindowPosition(mainScreenOffset.x , mainScreenOffset.y);
-		}break;
-	}
+#ifdef TARGET_OSX
+	setMacPresentationMode(mode == FULL_ALL_MONITORS);
 #endif
-	if(inited){
-		ofNotifyEvent( setupChanged, arg, this);
+	const int initialScale = std::max(1, window->getPixelScreenCoordScale());
+	int appliedWidth, appliedHeight;
+	auto applyBounds = [&](int scale){
+		appliedWidth = std::max(1, int(std::lround(width / (usesBaseSize ? scale : 1))));
+		appliedHeight = std::max(1, int(std::lround(height / (usesBaseSize ? scale : 1))));
+		if(mode == BORDERLESS_ONE_MONITOR_HALF_H){
+			const auto & primary = bounds.front(); // GLFW lists the primary monitor first.
+			x = int(primary.x) + (int(primary.width) - appliedWidth) / 2;
+			y = int(primary.y) + (int(primary.height) - appliedHeight) / 2;
+		}
+		glfwSetWindowMonitor(glfwWindow, nullptr, x, y, appliedWidth, appliedHeight, GLFW_DONT_CARE);
+	};
+	applyBounds(initialScale);
+	const int finalScale = std::max(1, window->getPixelScreenCoordScale());
+	if(usesBaseSize && finalScale != initialScale){
+		// Moving a native-size window between displays can change its backing scale.
+		applyBounds(finalScale);
 	}
-	currentW = arg.newWidth;
-	currentH = arg.newHeight;
+
+	appliedMode = currentMode = mode;
+	currentW = arg.newWidth = appliedWidth * finalScale;
+	currentH = arg.newHeight = appliedHeight * finalScale;
+	if(windowed){
+		windowedStateSaved = false;
+	}
+	const bool notify = inited;
 	inited = true;
+	applyingMode = false;
 
-	ofLogNotice("ofxScreenSetup") << "changed from " << arg.who->stringForMode(arg.oldMode)
-	<< " (" << arg.oldWidth << "x" << arg.oldHeight << ") to " << arg.who->stringForMode(arg.newMode)
-	<< " (" << arg.newWidth << "x" << arg.newHeight << ")";
-
+	ofLogNotice("ofxScreenSetup") << "changed from " << stringForMode(arg.oldMode)
+		<< " (" << arg.oldWidth << "x" << arg.oldHeight << ") to " << stringForMode(arg.newMode)
+		<< " (" << arg.newWidth << "x" << arg.newHeight << ")";
+	if(notify){
+		ofNotifyEvent(setupChanged, arg, this);
+	}
+	return true;
 }
 
-
-void ofxScreenSetup::setFullscreenWindowStyle() {
-	#ifdef TARGET_WIN32 //this allows for the debugger to be reachable from a fullscreen breakpoint/crash
-	HWND hwnd = ((ofAppGLFWWindow *)ofGetWindowPtr())->getWin32Window();
-	SetWindowLong(hwnd, GWL_EXSTYLE, 0);
-	SetWindowLong(hwnd, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-	SetWindowPos(hwnd, fullscreenDebugMode ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-	#endif
-}
 
 #endif
