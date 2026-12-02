@@ -13,6 +13,9 @@
 
 #include "ofMain.h"
 
+#ifdef TARGET_OSX
+#include <memory>
+#endif
 
 /*
  
@@ -122,9 +125,8 @@ private:
 
 	bool applyScreenMode(ScreenMode mode);
 #ifdef TARGET_OSX
-	void setMacWindowLevel(void * cocoaWindow, bool raise);
-	long previousMacWindowLevel = 0;
-	bool macWindowLevelRaised = false;
+	struct MacWindowLevel;
+	std::shared_ptr<MacWindowLevel> macWindowLevel;
 #endif
 
 	ScreenMode appliedMode = WINDOWED;

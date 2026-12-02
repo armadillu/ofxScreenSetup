@@ -217,27 +217,55 @@ void ofxScreenSetup::setScreenMode(ScreenMode mode){
 
 
 #ifdef TARGET_OSX
-void ofxScreenSetup::setMacWindowLevel(void * cocoaWindow, bool raise){
-	// This file is compiled as C++. Send the AppKit level messages through the Objective-C runtime.
-	const auto getLevel = reinterpret_cast<long (*)(void *, SEL)>(objc_msgSend);
-	const auto setLevel = reinterpret_cast<void (*)(void *, SEL, long)>(objc_msgSend);
-	const auto setLevelSelector = sel_registerName("setLevel:");
-	if(raise){
-		if(!macWindowLevelRaised){
-			previousMacWindowLevel = getLevel(cocoaWindow, sel_registerName("level"));
-			macWindowLevelRaised = true;
-		}
-		setLevel(cocoaWindow, setLevelSelector, CGWindowLevelForKey(kCGScreenSaverWindowLevelKey));
-	}else if(macWindowLevelRaised){
-		setLevel(cocoaWindow, setLevelSelector, previousMacWindowLevel);
-		macWindowLevelRaised = false;
+struct ofxScreenSetup::MacWindowLevel {
+	explicit MacWindowLevel(const std::shared_ptr<ofAppGLFWWindow> & target)
+	: window(target)
+	, glfwWindow(target->getGLFWWindow())
+	, focusListener(target->events().windowFocusChanged.newListener([this](bool & focused){
+		setFocused(focused);
+	}, OF_EVENT_ORDER_BEFORE_APP)){}
+
+	~MacWindowLevel(){
+		focusListener.unsubscribe();
+		setFocused(false);
 	}
-}
+
+	void setFocused(bool focused){
+		const auto target = window.lock();
+		if(!target || target->getGLFWWindow() != glfwWindow || focused == raised){
+			return;
+		}
+
+		// Use the Objective-C runtime to access NSWindow from this C++ source.
+		const auto getLevel = reinterpret_cast<long (*)(void *, SEL)>(objc_msgSend);
+		const auto setLevel = reinterpret_cast<void (*)(void *, SEL, long)>(objc_msgSend);
+		const auto cocoaWindow = target->getCocoaWindow();
+		if(focused){
+			previousLevel = getLevel(cocoaWindow, sel_registerName("level"));
+		}
+		raised = focused;
+		const long level = raised ? CGWindowLevelForKey(kCGMainMenuWindowLevelKey) + 1 : previousLevel;
+		setLevel(cocoaWindow, sel_registerName("setLevel:"), level);
+	}
+
+	bool tracks(GLFWwindow * target) const { return glfwWindow == target && !window.expired(); }
+
+private:
+	std::weak_ptr<ofAppGLFWWindow> window;
+	GLFWwindow * const glfwWindow;
+	long previousLevel = 0;
+	bool raised = false;
+	ofEventListener focusListener;
+};
 #endif
 
 
 bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
+#ifdef TARGET_OSX
+	const auto window = std::dynamic_pointer_cast<ofAppGLFWWindow>(ofGetCurrentWindow());
+#else
 	auto * window = dynamic_cast<ofAppGLFWWindow *>(ofGetWindowPtr());
+#endif
 	if(!window || !window->getGLFWWindow()){
 		ofLogError("ofxScreenSetup") << "Screen modes require a GLFW window";
 		return false;
@@ -401,8 +429,16 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 	}
 
 #ifdef TARGET_OSX
-	if(!monitorAttached){
-		setMacWindowLevel(window->getCocoaWindow(), !decorated);
+	const auto updateMacWindowLevel = [&]{
+		if(!macWindowLevel || !macWindowLevel->tracks(glfwWindow)){
+			macWindowLevel = std::make_shared<MacWindowLevel>(window);
+		}
+		macWindowLevel->setFocused(glfwGetWindowAttrib(glfwWindow, GLFW_FOCUSED) == GLFW_TRUE);
+	};
+	if(decorated || monitorAttached){
+		macWindowLevel.reset();
+	}else{
+		updateMacWindowLevel();
 	}
 #endif
 	const int initialScale = std::max(1, window->getPixelScreenCoordScale());
@@ -426,9 +462,9 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 		applyBounds(finalScale);
 	}
 #ifdef TARGET_OSX
-	// GLFW resets the Cocoa level when detaching from an exclusive fullscreen monitor.
-	if(monitorAttached){
-		setMacWindowLevel(window->getCocoaWindow(), !decorated);
+	// GLFW resets the native window level when it detaches an exclusive fullscreen window.
+	if(monitorAttached && !decorated){
+		updateMacWindowLevel();
 	}
 #endif
 
