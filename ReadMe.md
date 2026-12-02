@@ -4,7 +4,7 @@
 
 OpenFrameworks addon to handle different window setups; easily switch between this modes for your window:
 
-`WINDOWED` shows the native title bar and uses the configured base size and saved position. All other modes are borderless. The `FULL_*` and `MONITOR_*` modes size the window to the selected display bounds.
+`WINDOWED` shows the native title bar and uses the configured base size and saved position. `BORDERLESS_ONE_MONITOR_HALF_H` also has a draggable title bar and starts centered on the primary display. The other modes are borderless and sit above the menu bar on macOS. The `FULL_*` and `MONITOR_*` modes size the window to the selected display bounds.
 
 ```
 enum ScreenMode{

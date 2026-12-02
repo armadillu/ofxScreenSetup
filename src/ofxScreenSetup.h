@@ -41,13 +41,13 @@ class ofxScreenSetup{
 
 public:
 
-	// WINDOWED uses native window decorations. All modes use GLFW windowed mode.
+	// WINDOWED and BORDERLESS_ONE_MONITOR_HALF_H use native window decorations.
 	enum ScreenMode{
 		FULL_ALL_MONITORS = 0,
 		FULL_ONE_MONITOR,
 		BORDERLESS_ONE_MONITOR_W,
 		BORDERLESS_ONE_MONITOR_H,
-		BORDERLESS_ONE_MONITOR_HALF_H, // Centered at half the height of the primary monitor.
+		BORDERLESS_ONE_MONITOR_HALF_H, // Decorated window centered at half the height of the primary monitor.
 		BORDERLESS_ALL_MONITORS_FIT_TO_W,
 		BORDERLESS_ALL_MONITORS_FILL_COMMON_HEIGHT, // Full desktop width within the monitors' shared vertical range.
 		BORDERLESS_NATIVE_SIZE, // Configured base size at the primary monitor's origin.
@@ -122,8 +122,9 @@ private:
 
 	bool applyScreenMode(ScreenMode mode);
 #ifdef TARGET_OSX
-	void setMacPresentationMode(bool hideMenuBar);
-	unsigned long previousMacPresentationOptions = 0;
+	void setMacWindowLevel(void * cocoaWindow, bool raise);
+	long previousMacWindowLevel = 0;
+	bool macWindowLevelRaised = false;
 #endif
 
 	ScreenMode appliedMode = WINDOWED;

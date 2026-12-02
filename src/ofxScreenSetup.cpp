@@ -20,6 +20,7 @@
 #include <limits>
 
 #ifdef TARGET_OSX
+#include <CoreGraphics/CGWindowLevel.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #endif
@@ -216,25 +217,20 @@ void ofxScreenSetup::setScreenMode(ScreenMode mode){
 
 
 #ifdef TARGET_OSX
-void ofxScreenSetup::setMacPresentationMode(bool hideMenuBar){
-	if(hideMenuBar == (appliedMode == FULL_ALL_MONITORS)){
-		return;
-	}
-
-	// This file is compiled as C++. Use the Objective-C runtime to call NSApplication.
-	const auto sharedApplication = reinterpret_cast<id (*)(Class, SEL)>(objc_msgSend);
-	const auto getOptions = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend);
-	const auto setOptions = reinterpret_cast<void (*)(id, SEL, unsigned long)>(objc_msgSend);
-	const auto app = sharedApplication(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
-	const auto setPresentationOptions = sel_registerName("setPresentationOptions:");
-	if(hideMenuBar){
-		// NSApplicationPresentationOptions in AppKit. Hiding the menu bar requires hiding the Dock.
-		constexpr unsigned long hideDockAndMenuBar = (1UL << 1) | (1UL << 3);
-		constexpr unsigned long autoHideOptions = (1UL << 0) | (1UL << 2) | (1UL << 11);
-		previousMacPresentationOptions = getOptions(app, sel_registerName("presentationOptions"));
-		setOptions(app, setPresentationOptions, (previousMacPresentationOptions & ~autoHideOptions) | hideDockAndMenuBar);
-	}else{
-		setOptions(app, setPresentationOptions, previousMacPresentationOptions);
+void ofxScreenSetup::setMacWindowLevel(void * cocoaWindow, bool raise){
+	// This file is compiled as C++. Send the AppKit level messages through the Objective-C runtime.
+	const auto getLevel = reinterpret_cast<long (*)(void *, SEL)>(objc_msgSend);
+	const auto setLevel = reinterpret_cast<void (*)(void *, SEL, long)>(objc_msgSend);
+	const auto setLevelSelector = sel_registerName("setLevel:");
+	if(raise){
+		if(!macWindowLevelRaised){
+			previousMacWindowLevel = getLevel(cocoaWindow, sel_registerName("level"));
+			macWindowLevelRaised = true;
+		}
+		setLevel(cocoaWindow, setLevelSelector, CGWindowLevelForKey(kCGScreenSaverWindowLevelKey));
+	}else if(macWindowLevelRaised){
+		setLevel(cocoaWindow, setLevelSelector, previousMacWindowLevel);
+		macWindowLevelRaised = false;
 	}
 }
 #endif
@@ -270,6 +266,8 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 	}
 
 	const bool windowed = mode == WINDOWED;
+	const bool halfHeight = mode == BORDERLESS_ONE_MONITOR_HALF_H;
+	const bool decorated = windowed || halfHeight;
 	const bool usesBaseSize = windowed || mode == BORDERLESS_NATIVE_SIZE;
 	const bool usesAspectRatio = mode >= BORDERLESS_ONE_MONITOR_W
 		&& mode <= BORDERLESS_ALL_MONITORS_FIT_TO_W;
@@ -346,7 +344,7 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 #ifdef TARGET_WIN32
 	const bool usesLegacyPadding = usesAspectRatio || mode == BORDERLESS_NATIVE_SIZE
 		|| (mode == FULL_ALL_MONITORS && count > 1);
-	if(usesLegacyPadding){
+	if(!decorated && usesLegacyPadding){
 		x += paddingConfig.xPadding;
 		y += paddingConfig.yOffset;
 		width -= double(paddingConfig.xPadding) * 2;
@@ -380,13 +378,14 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 		windowedY = currentY;
 		windowedStateSaved = true;
 	}
-	if(!glfwGetWindowMonitor(glfwWindow) && glfwGetWindowAttrib(glfwWindow, GLFW_MAXIMIZED)){
+	const bool monitorAttached = glfwGetWindowMonitor(glfwWindow) != nullptr;
+	if(!monitorAttached && glfwGetWindowAttrib(glfwWindow, GLFW_MAXIMIZED)){
 		glfwRestoreWindow(glfwWindow);
 	}
-	glfwSetWindowAttrib(glfwWindow, GLFW_DECORATED, windowed ? GLFW_TRUE : GLFW_FALSE);
+	glfwSetWindowAttrib(glfwWindow, GLFW_DECORATED, decorated ? GLFW_TRUE : GLFW_FALSE);
 #ifdef TARGET_WIN32
 	if(!windowed || windowedStateSaved){
-		glfwSetWindowAttrib(glfwWindow, GLFW_FLOATING, windowed ? previousWindowFloating : !fullscreenDebugMode);
+		glfwSetWindowAttrib(glfwWindow, GLFW_FLOATING, decorated ? previousWindowFloating : !fullscreenDebugMode);
 	}
 #endif
 	if(windowed){
@@ -402,26 +401,36 @@ bool ofxScreenSetup::applyScreenMode(ScreenMode mode){
 	}
 
 #ifdef TARGET_OSX
-	setMacPresentationMode(mode == FULL_ALL_MONITORS);
+	if(!monitorAttached){
+		setMacWindowLevel(window->getCocoaWindow(), !decorated);
+	}
 #endif
 	const int initialScale = std::max(1, window->getPixelScreenCoordScale());
 	int appliedWidth, appliedHeight;
 	auto applyBounds = [&](int scale){
 		appliedWidth = std::max(1, int(std::lround(width / (usesBaseSize ? scale : 1))));
 		appliedHeight = std::max(1, int(std::lround(height / (usesBaseSize ? scale : 1))));
-		if(mode == BORDERLESS_ONE_MONITOR_HALF_H){
+		if(halfHeight && canPosition){
 			const auto & primary = bounds.front(); // GLFW lists the primary monitor first.
-			x = int(primary.x) + (int(primary.width) - appliedWidth) / 2;
-			y = int(primary.y) + (int(primary.height) - appliedHeight) / 2;
+			int left = 0, top = 0, right = 0, bottom = 0;
+			glfwGetWindowFrameSize(glfwWindow, &left, &top, &right, &bottom);
+			x = int(primary.x) + (int(primary.width) - appliedWidth + left - right) / 2;
+			y = int(primary.y) + (int(primary.height) - appliedHeight + top - bottom) / 2;
 		}
 		glfwSetWindowMonitor(glfwWindow, nullptr, x, y, appliedWidth, appliedHeight, GLFW_DONT_CARE);
 	};
 	applyBounds(initialScale);
 	const int finalScale = std::max(1, window->getPixelScreenCoordScale());
-	if(usesBaseSize && finalScale != initialScale){
-		// Moving a native-size window between displays can change its backing scale.
+	if((usesBaseSize && finalScale != initialScale) || (halfHeight && monitorAttached && canPosition)){
+		// Moving displays can change the backing scale. Detaching can reveal the window frame.
 		applyBounds(finalScale);
 	}
+#ifdef TARGET_OSX
+	// GLFW resets the Cocoa level when detaching from an exclusive fullscreen monitor.
+	if(monitorAttached){
+		setMacWindowLevel(window->getCocoaWindow(), !decorated);
+	}
+#endif
 
 	appliedMode = currentMode = mode;
 	currentW = arg.newWidth = appliedWidth * finalScale;
